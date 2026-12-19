@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# pdf2vcam.sh - Stream a PDF or image (PNG/JPG) to a Linux virtual camera using v4l2loopback + ffmpeg.
+# pdf2vcam.sh - Stream one or more PDF or image (PNG/JPG) files to Linux virtual camera(s) using v4l2loopback + ffmpeg.
 #
-# Usage: pdf2vcam.sh [options] <input_file>
+# Usage: pdf2vcam.sh [options] <input_file> [input_file ...]
 #   Supported inputs: .pdf, .png, .jpg, .jpeg
 #   Options:
 #     -d, --device-start NUM   Starting video device number (default: 10)
 #     -r, --resolution WxH     Output resolution (default: 1280x720)
 #     -f, --fps N              Output frame rate (default: 30)
-#     -m, --mode MODE          "first" (static first page) or "perpage" (one device per page; PDF only)
+#     -m, --mode MODE          "first" (first page/image only) or "perpage" (one device per page/image)
 #     --dpi N                  PDF rasterization DPI (default: 150)
 #     --bg COLOR               Letterbox/pillarbox padding color (default: white)
 #     --pix-fmt FORMAT         Output pixel format for v4l2 (default: yuv420p)
@@ -29,7 +29,7 @@ DPI=150
 BG_COLOR="white"
 PIX_FMT="yuv420p"
 CARD_LABEL="pdf2vcam"
-POSITIONAL_ARGS=()
+INPUT_FILES=()
 
 TMPDIR=""
 FFMPEG_PIDS=()
@@ -69,32 +69,23 @@ while [[ $# -gt 0 ]]; do
     --pix-fmt)         PIX_FMT="${2:?Missing value for $1}"; shift 2 ;;
     --label)           CARD_LABEL="${2:?Missing value for $1}"; shift 2 ;;
     -h|--help)         print_help; exit 0 ;;
-    --)                shift; POSITIONAL_ARGS+=("$@"); break ;;
+    --)                shift; INPUT_FILES+=("$@"); break ;;
     -*)
       echo "Error: Unknown option: $1" >&2
       print_help >&2
       exit 1
       ;;
     *)
-      POSITIONAL_ARGS+=("$1")
+      INPUT_FILES+=("$1")
       shift
       ;;
   esac
 done
 
-# Validate positional input argument
-if (( ${#POSITIONAL_ARGS[@]} == 0 )); then
-  echo "Error: Input file argument missing" >&2
+# Validate positional input arguments
+if (( ${#INPUT_FILES[@]} == 0 )); then
+  echo "Error: At least one input file is required" >&2
   print_help >&2
-  exit 1
-elif (( ${#POSITIONAL_ARGS[@]} > 1 )); then
-  echo "Error: Expected 1 input file, got ${#POSITIONAL_ARGS[@]}: ${POSITIONAL_ARGS[*]}" >&2
-  exit 1
-fi
-INPUT_FILE="${POSITIONAL_ARGS[0]}"
-
-if [[ ! -f "$INPUT_FILE" ]]; then
-  echo "Error: File not found: $INPUT_FILE" >&2
   exit 1
 fi
 
@@ -115,22 +106,31 @@ if [[ ! "$DEVICE_START" =~ ^[0-9]+$ || ! "$FPS" =~ ^[0-9]+$ || ! "$DPI" =~ ^[0-9
   exit 1
 fi
 
-# Detect input type by lowercase extension
-EXT="${INPUT_FILE##*.}"
-EXT="${EXT,,}"
-
-case "$EXT" in
-  pdf)
-    INPUT_TYPE="pdf"
-    ;;
-  png|jpg|jpeg)
-    INPUT_TYPE="image"
-    ;;
-  *)
-    echo "Error: Unsupported file extension '.$EXT' (supported: .pdf, .png, .jpg, .jpeg)" >&2
+# Validate every input file and detect whether pdftoppm is required
+NEEDS_PDFTOPPM=0
+INPUT_TYPES=()
+for input_file in "${INPUT_FILES[@]}"; do
+  if [[ -z "$input_file" || ! -f "$input_file" ]]; then
+    echo "Error: File not found: '$input_file'" >&2
     exit 1
-    ;;
-esac
+  fi
+
+  ext="${input_file##*.}"
+  ext="${ext,,}"
+  case "$ext" in
+    pdf)
+      INPUT_TYPES+=("pdf")
+      NEEDS_PDFTOPPM=1
+      ;;
+    png|jpg|jpeg)
+      INPUT_TYPES+=("image")
+      ;;
+    *)
+      echo "Error: Unsupported file extension '.$ext' for '$input_file' (supported: .pdf, .png, .jpg, .jpeg)" >&2
+      exit 1
+      ;;
+  esac
+done
 
 # Check required commands
 if ! command -v ffmpeg >/dev/null 2>&1; then
@@ -138,7 +138,7 @@ if ! command -v ffmpeg >/dev/null 2>&1; then
   exit 1
 fi
 
-if [[ "$INPUT_TYPE" == "pdf" ]] && ! command -v pdftoppm >/dev/null 2>&1; then
+if (( NEEDS_PDFTOPPM == 1 )) && ! command -v pdftoppm >/dev/null 2>&1; then
   echo "Error: Required command 'pdftoppm' not found in PATH (needed for PDF inputs)" >&2
   exit 1
 fi
@@ -184,32 +184,50 @@ stream_image() {
     -vf "$vf" -r "$FPS" -pix_fmt "$PIX_FMT" -f v4l2 "/dev/video${dev_num}"
 }
 
-# Build page list (direct image or rasterized PDF)
+# Build ordered frame list across all input files
 PAGES=()
-if [[ "$INPUT_TYPE" == "image" ]]; then
-  PAGES=("$INPUT_FILE")
-else
+if (( NEEDS_PDFTOPPM == 1 )); then
   TMPDIR=$(mktemp -d)
-  pdftoppm -png -r "$DPI" "$INPUT_FILE" "$TMPDIR/page"
-  mapfile -t PAGES < <(find "$TMPDIR" -maxdepth 1 -type f -name 'page-*.png' | sort -V)
 fi
 
-PAGE_COUNT=${#PAGES[@]}
+for idx in "${!INPUT_FILES[@]}"; do
+  input_file="${INPUT_FILES[$idx]}"
+  input_type="${INPUT_TYPES[$idx]}"
 
+  if [[ "$input_type" == "image" ]]; then
+    PAGES+=("$input_file")
+  else
+    out_dir="${TMPDIR}/input_${idx}"
+    mkdir -p "$out_dir"
+    pdftoppm -png -r "$DPI" "$input_file" "${out_dir}/page"
+    mapfile -t rendered < <(find "$out_dir" -maxdepth 1 -type f -name 'page-*.png' | sort -V)
+    if (( ${#rendered[@]} == 0 )); then
+      echo "Error: pdftoppm produced no pages from '$input_file'" >&2
+      exit 1
+    fi
+    PAGES+=("${rendered[@]}")
+  fi
+done
+
+PAGE_COUNT=${#PAGES[@]}
 if (( PAGE_COUNT == 0 )); then
-  echo "Error: No renderable pages found in '$INPUT_FILE'" >&2
+  echo "Error: No renderable frames found across input files" >&2
   exit 1
 fi
 
 if [[ "$MODE" == "first" || "$PAGE_COUNT" -eq 1 ]]; then
   load_v4l2loopback 1
-  echo "Streaming ${INPUT_TYPE} (${PAGES[0]}) to /dev/video${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Press Ctrl+C to stop."
+  if (( PAGE_COUNT > 1 )); then
+    echo "Streaming frame 1 of $PAGE_COUNT (${PAGES[0]}) to /dev/video${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Use --mode perpage to stream all $PAGE_COUNT frames. Press Ctrl+C to stop."
+  else
+    echo "Streaming ${PAGES[0]} to /dev/video${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Press Ctrl+C to stop."
+  fi
   stream_image "${PAGES[0]}" "$DEVICE_START" &
   FFMPEG_PIDS+=($!)
   wait "${FFMPEG_PIDS[0]}"
 else
   load_v4l2loopback "$PAGE_COUNT"
-  echo "Streaming $PAGE_COUNT pages to /dev/video${DEVICE_START}..$((DEVICE_START + PAGE_COUNT - 1)) (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Press Ctrl+C to stop."
+  echo "Streaming $PAGE_COUNT frames from ${#INPUT_FILES[@]} input(s) to /dev/video${DEVICE_START}..$((DEVICE_START + PAGE_COUNT - 1)) (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Press Ctrl+C to stop."
   for idx in "${!PAGES[@]}"; do
     DEV=$((DEVICE_START + idx))
     stream_image "${PAGES[$idx]}" "$DEV" &
