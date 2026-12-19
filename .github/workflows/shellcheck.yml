@@ -1,0 +1,32 @@
+name: ShellCheck Lint
+
+on:
+  push:
+    branches:
+      - master
+      - main
+    paths:
+      - "pdf2vcam.sh"
+      - ".github/workflows/shellcheck.yml"
+  pull_request:
+    paths:
+      - "pdf2vcam.sh"
+      - ".github/workflows/shellcheck.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    name: Lint pdf2vcam.sh
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check bash syntax
+        run: bash -n pdf2vcam.sh
+
+      - name: Run ShellCheck
+        run: shellcheck -x --severity=warning pdf2vcam.sh
