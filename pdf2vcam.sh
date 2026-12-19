@@ -37,6 +37,7 @@ DPI=150
 BG_COLOR="white"
 PIX_FMT="yuv420p"
 CARD_LABEL="pdf2vcam"
+DEV_PREFIX="${VIRTCAM_DEV_PREFIX:-/dev/video}"
 INPUT_FILES=()
 
 TMPDIR=""
@@ -213,7 +214,7 @@ load_v4l2loopback() {
   local all_present=1
   local dev
   for dev in $(seq "$DEVICE_START" "$last_dev"); do
-    if [[ ! -e "/dev/video${dev}" ]]; then
+    if [[ ! -e "${DEV_PREFIX}${dev}" ]]; then
       all_present=0
       break
     fi
@@ -221,7 +222,7 @@ load_v4l2loopback() {
 
   if lsmod | grep -q '^v4l2loopback\b' && (( all_present == 1 )); then
     for dev in $(seq "$DEVICE_START" "$last_dev"); do
-      if [[ ! -w "/dev/video${dev}" ]]; then
+      if [[ ! -w "${DEV_PREFIX}${dev}" ]]; then
         echo "Error: /dev/video${dev} exists but is not writable by '$USER' (add your user to the 'video' group)." >&2
         exit 1
       fi
@@ -265,7 +266,7 @@ stream_image() {
 
   ffmpeg -hide_banner -loglevel warning \
     -re -loop 1 -framerate "$FPS" -f image2 -i "$img_path" \
-    -vf "$vf" -r "$FPS" -pix_fmt "$PIX_FMT" -f v4l2 "/dev/video${dev_num}"
+    -vf "$vf" -r "$FPS" -pix_fmt "$PIX_FMT" -f v4l2 "${DEV_PREFIX}${dev_num}"
 }
 
 stream_slideshow() {
@@ -290,7 +291,7 @@ stream_slideshow() {
 
   ffmpeg -hide_banner -loglevel warning \
     -re -stream_loop -1 -f concat -safe 0 -i "$concat_file" \
-    -vf "$vf" -r "$FPS" -pix_fmt "$PIX_FMT" -f v4l2 "/dev/video${dev_num}"
+    -vf "$vf" -r "$FPS" -pix_fmt "$PIX_FMT" -f v4l2 "${DEV_PREFIX}${dev_num}"
 }
 
 # Build ordered frame list across all input files
@@ -344,23 +345,23 @@ fi
 
 if [[ "$MODE" == "slideshow" ]]; then
   load_v4l2loopback 1
-  echo "Streaming slideshow of $PAGE_COUNT frame(s) (${SLIDE_SECONDS}s/frame) to /dev/video${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Press Ctrl+C to stop."
+  echo "Streaming slideshow of $PAGE_COUNT frame(s) (${SLIDE_SECONDS}s/frame) to ${DEV_PREFIX}${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Press Ctrl+C to stop."
   stream_slideshow "$DEVICE_START" "${PAGES[@]}" &
   FFMPEG_PIDS+=($!)
   wait "${FFMPEG_PIDS[0]}"
 elif [[ "$MODE" == "first" || "$PAGE_COUNT" -eq 1 ]]; then
   load_v4l2loopback 1
   if (( PAGE_COUNT > 1 )); then
-    echo "Streaming frame 1 of $PAGE_COUNT (${PAGES[0]}) to /dev/video${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Use --mode perpage or --mode slideshow for all $PAGE_COUNT frames. Press Ctrl+C to stop."
+    echo "Streaming frame 1 of $PAGE_COUNT (${PAGES[0]}) to ${DEV_PREFIX}${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Use --mode perpage or --mode slideshow for all $PAGE_COUNT frames. Press Ctrl+C to stop."
   else
-    echo "Streaming ${PAGES[0]} to /dev/video${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Press Ctrl+C to stop."
+    echo "Streaming ${PAGES[0]} to ${DEV_PREFIX}${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Press Ctrl+C to stop."
   fi
   stream_image "${PAGES[0]}" "$DEVICE_START" &
   FFMPEG_PIDS+=($!)
   wait "${FFMPEG_PIDS[0]}"
 else
   load_v4l2loopback "$PAGE_COUNT"
-  echo "Streaming $PAGE_COUNT frames from ${#INPUT_FILES[@]} input(s) to /dev/video${DEVICE_START}..$((DEVICE_START + PAGE_COUNT - 1)) (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Press Ctrl+C to stop."
+  echo "Streaming $PAGE_COUNT frames from ${#INPUT_FILES[@]} input(s) to ${DEV_PREFIX}${DEVICE_START}..$((DEVICE_START + PAGE_COUNT - 1)) (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Press Ctrl+C to stop."
   for idx in "${!PAGES[@]}"; do
     DEV=$((DEVICE_START + idx))
     stream_image "${PAGES[$idx]}" "$DEV" &
