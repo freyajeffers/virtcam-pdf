@@ -143,6 +143,20 @@ if (( NEEDS_PDFTOPPM == 1 )) && ! command -v pdftoppm >/dev/null 2>&1; then
   exit 1
 fi
 
+run_privileged() {
+  if (( EUID == 0 )); then
+    "$@"
+  elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+    sudo -n "$@"
+  elif [[ -t 0 ]] && command -v sudo >/dev/null 2>&1; then
+    sudo "$@"
+  else
+    echo "Error: Cannot load v4l2loopback without interactive sudo." >&2
+    echo "Pre-load the module at boot via /etc/modules-load.d/v4l2loopback.conf and /etc/modprobe.d/v4l2loopback.conf, or run interactively with sudo." >&2
+    exit 1
+  fi
+}
+
 # Ensure v4l2loopback is loaded with the exact target /dev/videoX devices
 load_v4l2loopback() {
   local needed=$1
@@ -160,14 +174,20 @@ load_v4l2loopback() {
   done
 
   if lsmod | grep -q '^v4l2loopback\b' && (( all_present == 1 )); then
+    for dev in $(seq "$DEVICE_START" "$last_dev"); do
+      if [[ ! -w "/dev/video${dev}" ]]; then
+        echo "Error: /dev/video${dev} exists but is not writable by '$USER' (add your user to the 'video' group)." >&2
+        exit 1
+      fi
+    done
     return 0
   fi
 
   if lsmod | grep -q '^v4l2loopback\b'; then
-    sudo modprobe -r v4l2loopback || sudo rmmod v4l2loopback || true
+    run_privileged modprobe -r v4l2loopback || run_privileged rmmod v4l2loopback || true
   fi
 
-  sudo modprobe v4l2loopback \
+  run_privileged modprobe v4l2loopback \
     devices="$needed" \
     video_nr="$video_nrs" \
     card_label="$CARD_LABEL" \
