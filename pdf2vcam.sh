@@ -8,6 +8,8 @@
 #     -r, --resolution WxH     Output resolution (default: 1280x720)
 #     -f, --fps N              Output frame rate (default: 30)
 #     -m, --mode MODE          "first" (first page/image only) or "perpage" (one device per page/image)
+#     --rotate DEG             Rotate clockwise: 0, 90, 180, or 270 (default: 0)
+#     --hflip                  Horizontally mirror the output video
 #     --dpi N                  PDF rasterization DPI (default: 150)
 #     --bg COLOR               Letterbox/pillarbox padding color (default: white)
 #     --pix-fmt FORMAT         Output pixel format for v4l2 (default: yuv420p)
@@ -25,6 +27,8 @@ DEVICE_START=10
 RESOLUTION="1280x720"
 FPS=30
 MODE="first"
+ROTATE=0
+HFLIP=0
 DPI=150
 BG_COLOR="white"
 PIX_FMT="yuv420p"
@@ -35,7 +39,7 @@ TMPDIR=""
 FFMPEG_PIDS=()
 
 print_help() {
-  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 cleanup() {
@@ -64,6 +68,8 @@ while [[ $# -gt 0 ]]; do
     -r|--resolution)   RESOLUTION="${2:?Missing value for $1}"; shift 2 ;;
     -f|--fps)          FPS="${2:?Missing value for $1}"; shift 2 ;;
     -m|--mode)         MODE="${2:?Missing value for $1}"; shift 2 ;;
+    --rotate)          ROTATE="${2:?Missing value for $1}"; shift 2 ;;
+    --hflip)           HFLIP=1; shift ;;
     --dpi)             DPI="${2:?Missing value for $1}"; shift 2 ;;
     --bg)              BG_COLOR="${2:?Missing value for $1}"; shift 2 ;;
     --pix-fmt)         PIX_FMT="${2:?Missing value for $1}"; shift 2 ;;
@@ -103,6 +109,11 @@ fi
 
 if [[ ! "$DEVICE_START" =~ ^[0-9]+$ || ! "$FPS" =~ ^[0-9]+$ || ! "$DPI" =~ ^[0-9]+$ ]]; then
   echo "Error: --device-start, --fps, and --dpi must be positive integers" >&2
+  exit 1
+fi
+
+if [[ "$ROTATE" != "0" && "$ROTATE" != "90" && "$ROTATE" != "180" && "$ROTATE" != "270" ]]; then
+  echo "Error: Invalid --rotate '$ROTATE' (expected 0, 90, 180, or 270)" >&2
   exit 1
 fi
 
@@ -194,10 +205,28 @@ load_v4l2loopback() {
     exclusive_caps=1
 }
 
+build_vf() {
+  local filters=()
+  case "$ROTATE" in
+    90)  filters+=("transpose=1") ;;
+    180) filters+=("transpose=1" "transpose=1") ;;
+    270) filters+=("transpose=2") ;;
+  esac
+  if (( HFLIP == 1 )); then
+    filters+=("hflip")
+  fi
+  filters+=("scale=${WIDTH}:${HEIGHT}:force_original_aspect_ratio=decrease")
+  filters+=("pad=${WIDTH}:${HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=${BG_COLOR}")
+
+  local IFS=','
+  echo "${filters[*]}"
+}
+
 stream_image() {
   local img_path=$1
   local dev_num=$2
-  local vf="scale=${WIDTH}:${HEIGHT}:force_original_aspect_ratio=decrease,pad=${WIDTH}:${HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=${BG_COLOR}"
+  local vf
+  vf=$(build_vf)
 
   ffmpeg -hide_banner -loglevel warning \
     -re -loop 1 -framerate "$FPS" -f image2 -i "$img_path" \
