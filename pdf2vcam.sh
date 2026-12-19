@@ -7,7 +7,8 @@
 #     -d, --device-start NUM   Starting video device number (default: 10)
 #     -r, --resolution WxH     Output resolution (default: 1280x720)
 #     -f, --fps N              Output frame rate (default: 30)
-#     -m, --mode MODE          "first" (first page/image only) or "perpage" (one device per page/image)
+#     -m, --mode MODE          "first", "perpage", or "slideshow" (default: first)
+#     --slide-seconds SEC      Seconds per frame in slideshow mode (default: 5)
 #     -p, --pages SPEC         PDF page selection, e.g. "2" or "1-3,5" (default: all)
 #     --rotate DEG             Rotate clockwise: 0, 90, 180, or 270 (default: 0)
 #     --hflip                  Horizontally mirror the output video
@@ -28,6 +29,7 @@ DEVICE_START=10
 RESOLUTION="1280x720"
 FPS=30
 MODE="first"
+SLIDE_SECONDS="5"
 PAGE_SPEC=""
 ROTATE=0
 HFLIP=0
@@ -41,7 +43,7 @@ TMPDIR=""
 FFMPEG_PIDS=()
 
 print_help() {
-  sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 cleanup() {
@@ -70,6 +72,7 @@ while [[ $# -gt 0 ]]; do
     -r|--resolution)   RESOLUTION="${2:?Missing value for $1}"; shift 2 ;;
     -f|--fps)          FPS="${2:?Missing value for $1}"; shift 2 ;;
     -m|--mode)         MODE="${2:?Missing value for $1}"; shift 2 ;;
+    --slide-seconds)   SLIDE_SECONDS="${2:?Missing value for $1}"; shift 2 ;;
     -p|--pages)        PAGE_SPEC="${2:?Missing value for $1}"; shift 2 ;;
     --rotate)          ROTATE="${2:?Missing value for $1}"; shift 2 ;;
     --hflip)           HFLIP=1; shift ;;
@@ -105,13 +108,18 @@ fi
 WIDTH="${BASH_REMATCH[1]}"
 HEIGHT="${BASH_REMATCH[2]}"
 
-if [[ "$MODE" != "first" && "$MODE" != "perpage" ]]; then
-  echo "Error: Invalid mode '$MODE' (expected 'first' or 'perpage')" >&2
+if [[ "$MODE" != "first" && "$MODE" != "perpage" && "$MODE" != "slideshow" ]]; then
+  echo "Error: Invalid mode '$MODE' (expected 'first', 'perpage', or 'slideshow')" >&2
   exit 1
 fi
 
 if [[ ! "$DEVICE_START" =~ ^[0-9]+$ || ! "$FPS" =~ ^[0-9]+$ || ! "$DPI" =~ ^[0-9]+$ ]]; then
   echo "Error: --device-start, --fps, and --dpi must be positive integers" >&2
+  exit 1
+fi
+
+if [[ ! "$SLIDE_SECONDS" =~ ^[0-9]+([.][0-9]+)?$ ]] || [[ "$SLIDE_SECONDS" =~ ^0+([.]0+)?$ ]]; then
+  echo "Error: Invalid --slide-seconds '$SLIDE_SECONDS' (expected a positive number, e.g. 5 or 2.5)" >&2
   exit 1
 fi
 
@@ -260,9 +268,34 @@ stream_image() {
     -vf "$vf" -r "$FPS" -pix_fmt "$PIX_FMT" -f v4l2 "/dev/video${dev_num}"
 }
 
+stream_slideshow() {
+  local dev_num=$1
+  shift
+  local frames=("$@")
+  local concat_file="${TMPDIR}/slideshow.ffconcat"
+  local vf
+  vf=$(build_vf)
+
+  : > "$concat_file"
+  local frame escaped abs_frame
+  for frame in "${frames[@]}"; do
+    abs_frame=$(readlink -f "$frame")
+    escaped="${abs_frame//\'/\'\\\'\'}"
+    printf "file '%s'\nduration %s\n" "$escaped" "$SLIDE_SECONDS" >> "$concat_file"
+  done
+  # Repeat final frame so ffmpeg concat demuxer honors its duration
+  abs_frame=$(readlink -f "${frames[-1]}")
+  escaped="${abs_frame//\'/\'\\\'\'}"
+  printf "file '%s'\n" "$escaped" >> "$concat_file"
+
+  ffmpeg -hide_banner -loglevel warning \
+    -re -stream_loop -1 -f concat -safe 0 -i "$concat_file" \
+    -vf "$vf" -r "$FPS" -pix_fmt "$PIX_FMT" -f v4l2 "/dev/video${dev_num}"
+}
+
 # Build ordered frame list across all input files
 PAGES=()
-if (( NEEDS_PDFTOPPM == 1 )); then
+if (( NEEDS_PDFTOPPM == 1 )) || [[ "$MODE" == "slideshow" ]]; then
   TMPDIR=$(mktemp -d)
 fi
 
@@ -309,10 +342,16 @@ if (( PAGE_COUNT == 0 )); then
   exit 1
 fi
 
-if [[ "$MODE" == "first" || "$PAGE_COUNT" -eq 1 ]]; then
+if [[ "$MODE" == "slideshow" ]]; then
+  load_v4l2loopback 1
+  echo "Streaming slideshow of $PAGE_COUNT frame(s) (${SLIDE_SECONDS}s/frame) to /dev/video${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Press Ctrl+C to stop."
+  stream_slideshow "$DEVICE_START" "${PAGES[@]}" &
+  FFMPEG_PIDS+=($!)
+  wait "${FFMPEG_PIDS[0]}"
+elif [[ "$MODE" == "first" || "$PAGE_COUNT" -eq 1 ]]; then
   load_v4l2loopback 1
   if (( PAGE_COUNT > 1 )); then
-    echo "Streaming frame 1 of $PAGE_COUNT (${PAGES[0]}) to /dev/video${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Use --mode perpage to stream all $PAGE_COUNT frames. Press Ctrl+C to stop."
+    echo "Streaming frame 1 of $PAGE_COUNT (${PAGES[0]}) to /dev/video${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Use --mode perpage or --mode slideshow for all $PAGE_COUNT frames. Press Ctrl+C to stop."
   else
     echo "Streaming ${PAGES[0]} to /dev/video${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Press Ctrl+C to stop."
   fi
