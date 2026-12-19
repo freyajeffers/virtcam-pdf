@@ -8,21 +8,16 @@ Environment=VIRTCAM_DEVICE_START=10
 Environment=VIRTCAM_RESOLUTION=1280x720
 Environment=VIRTCAM_FPS=30
 Environment=VIRTCAM_MODE=first
+Environment=VIRTCAM_SLIDE_SECONDS=5
+Environment=VIRTCAM_PAGES=
+Environment=VIRTCAM_ROTATE=0
+Environment=VIRTCAM_HFLIP=0
 Environment=VIRTCAM_DPI=150
 Environment=VIRTCAM_BG=white
 Environment=VIRTCAM_PIX_FMT=yuv420p
 Environment=VIRTCAM_LABEL=pdf2vcam
 EnvironmentFile=-%h/.config/virtcam-pdf.env
-ExecStart=%h/.local/bin/pdf2vcam.sh \
-  --device-start ${VIRTCAM_DEVICE_START} \
-  --resolution ${VIRTCAM_RESOLUTION} \
-  --fps ${VIRTCAM_FPS} \
-  --mode ${VIRTCAM_MODE} \
-  --dpi ${VIRTCAM_DPI} \
-  --bg ${VIRTCAM_BG} \
-  --pix-fmt ${VIRTCAM_PIX_FMT} \
-  --label ${VIRTCAM_LABEL} \
-  ${VIRTCAM_INPUT}
+ExecStart=/usr/bin/env bash -c 'args=(--device-start "${VIRTCAM_DEVICE_START}" --resolution "${VIRTCAM_RESOLUTION}" --fps "${VIRTCAM_FPS}" --mode "${VIRTCAM_MODE}" --slide-seconds "${VIRTCAM_SLIDE_SECONDS}" --rotate "${VIRTCAM_ROTATE}" --dpi "${VIRTCAM_DPI}" --bg "${VIRTCAM_BG}" --pix-fmt "${VIRTCAM_PIX_FMT}" --label "${VIRTCAM_LABEL}"); [[ -n "${VIRTCAM_PAGES:-}" ]] && args+=(--pages "${VIRTCAM_PAGES}"); [[ "${VIRTCAM_HFLIP:-0}" == "1" || "${VIRTCAM_HFLIP:-0}" == "true" ]] && args+=(--hflip); exec "$HOME/.local/bin/pdf2vcam.sh" "${args[@]}" ${VIRTCAM_INPUT}'
 KillSignal=SIGTERM
 Restart=on-failure
 RestartSec=3
