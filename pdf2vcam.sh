@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# pdf2vcam.sh - Stream a PDF file to a Linux virtual camera using v4l2loopback + ffmpeg.
+# pdf2vcam.sh - Stream a PDF or image (PNG/JPG) to a Linux virtual camera using v4l2loopback + ffmpeg.
 #
-# Usage: pdf2vcam.sh [options] <pdf_file>
+# Usage: pdf2vcam.sh [options] <input_file>
+#   Supported inputs: .pdf, .png, .jpg, .jpeg
 #   Options:
 #     -d, --device-start NUM   Starting video device number (default: 10)
 #     -r, --resolution WxH     Output resolution (default: 1280x720)
 #     -f, --fps N              Output frame rate (default: 30)
-#     -m, --mode MODE          "first" (static first page) or "perpage" (one device per page)
+#     -m, --mode MODE          "first" (static first page) or "perpage" (one device per page; PDF only)
 #     --dpi N                  PDF rasterization DPI (default: 150)
 #     --bg COLOR               Letterbox/pillarbox padding color (default: white)
 #     --pix-fmt FORMAT         Output pixel format for v4l2 (default: yuv420p)
@@ -14,8 +15,8 @@
 #     -h, --help               Show this help message
 #
 # The script loads v4l2loopback (if needed) with enough /dev/videoX devices,
-# renders the PDF pages to PNGs via pdftoppm, preserves aspect ratio with
-# padding, and streams each page as yuv420p via ffmpeg until interrupted.
+# renders PDF pages via pdftoppm (or reads PNG/JPG images directly), preserves
+# aspect ratio with padding, and streams as yuv420p via ffmpeg until interrupted.
 
 set -euo pipefail
 
@@ -34,7 +35,7 @@ TMPDIR=""
 FFMPEG_PIDS=()
 
 print_help() {
-  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 cleanup() {
@@ -81,19 +82,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Validate positional PDF argument
+# Validate positional input argument
 if (( ${#POSITIONAL_ARGS[@]} == 0 )); then
-  echo "Error: PDF file argument missing" >&2
+  echo "Error: Input file argument missing" >&2
   print_help >&2
   exit 1
 elif (( ${#POSITIONAL_ARGS[@]} > 1 )); then
-  echo "Error: Expected 1 PDF file, got ${#POSITIONAL_ARGS[@]}: ${POSITIONAL_ARGS[*]}" >&2
+  echo "Error: Expected 1 input file, got ${#POSITIONAL_ARGS[@]}: ${POSITIONAL_ARGS[*]}" >&2
   exit 1
 fi
-PDF="${POSITIONAL_ARGS[0]}"
+INPUT_FILE="${POSITIONAL_ARGS[0]}"
 
-if [[ ! -f "$PDF" ]]; then
-  echo "Error: File not found: $PDF" >&2
+if [[ ! -f "$INPUT_FILE" ]]; then
+  echo "Error: File not found: $INPUT_FILE" >&2
   exit 1
 fi
 
@@ -114,13 +115,33 @@ if [[ ! "$DEVICE_START" =~ ^[0-9]+$ || ! "$FPS" =~ ^[0-9]+$ || ! "$DPI" =~ ^[0-9
   exit 1
 fi
 
-# Check required commands
-for cmd in pdftoppm ffmpeg; do
-  if ! command -v "$cmd" >/dev/null 2>&1; then
-    echo "Error: Required command '$cmd' not found in PATH" >&2
+# Detect input type by lowercase extension
+EXT="${INPUT_FILE##*.}"
+EXT="${EXT,,}"
+
+case "$EXT" in
+  pdf)
+    INPUT_TYPE="pdf"
+    ;;
+  png|jpg|jpeg)
+    INPUT_TYPE="image"
+    ;;
+  *)
+    echo "Error: Unsupported file extension '.$EXT' (supported: .pdf, .png, .jpg, .jpeg)" >&2
     exit 1
-  fi
-done
+    ;;
+esac
+
+# Check required commands
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  echo "Error: Required command 'ffmpeg' not found in PATH" >&2
+  exit 1
+fi
+
+if [[ "$INPUT_TYPE" == "pdf" ]] && ! command -v pdftoppm >/dev/null 2>&1; then
+  echo "Error: Required command 'pdftoppm' not found in PATH (needed for PDF inputs)" >&2
+  exit 1
+fi
 
 # Ensure v4l2loopback is loaded with the exact target /dev/videoX devices
 load_v4l2loopback() {
@@ -163,22 +184,26 @@ stream_image() {
     -vf "$vf" -r "$FPS" -pix_fmt "$PIX_FMT" -f v4l2 "/dev/video${dev_num}"
 }
 
-# Render PDF pages into a temporary directory
-TMPDIR=$(mktemp -d)
-pdftoppm -png -r "$DPI" "$PDF" "$TMPDIR/page"
+# Build page list (direct image or rasterized PDF)
+PAGES=()
+if [[ "$INPUT_TYPE" == "image" ]]; then
+  PAGES=("$INPUT_FILE")
+else
+  TMPDIR=$(mktemp -d)
+  pdftoppm -png -r "$DPI" "$INPUT_FILE" "$TMPDIR/page"
+  mapfile -t PAGES < <(find "$TMPDIR" -maxdepth 1 -type f -name 'page-*.png' | sort -V)
+fi
 
-# Collect rendered pages in natural numeric order (handles zero-padded page-01.png, etc.)
-mapfile -t PAGES < <(find "$TMPDIR" -maxdepth 1 -type f -name 'page-*.png' | sort -V)
 PAGE_COUNT=${#PAGES[@]}
 
 if (( PAGE_COUNT == 0 )); then
-  echo "Error: pdftoppm produced no pages from '$PDF'" >&2
+  echo "Error: No renderable pages found in '$INPUT_FILE'" >&2
   exit 1
 fi
 
-if [[ "$MODE" == "first" ]]; then
+if [[ "$MODE" == "first" || "$PAGE_COUNT" -eq 1 ]]; then
   load_v4l2loopback 1
-  echo "Streaming page 1 of $PAGE_COUNT to /dev/video${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Press Ctrl+C to stop."
+  echo "Streaming ${INPUT_TYPE} (${PAGES[0]}) to /dev/video${DEVICE_START} (${RESOLUTION} @ ${FPS}fps, ${PIX_FMT}). Press Ctrl+C to stop."
   stream_image "${PAGES[0]}" "$DEVICE_START" &
   FFMPEG_PIDS+=($!)
   wait "${FFMPEG_PIDS[0]}"
