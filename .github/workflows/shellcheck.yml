@@ -1,4 +1,4 @@
-name: ShellCheck Lint
+name: ShellCheck & Integration Tests
 
 on:
   push:
@@ -7,10 +7,12 @@ on:
       - main
     paths:
       - "pdf2vcam.sh"
+      - "tests/**"
       - ".github/workflows/shellcheck.yml"
   pull_request:
     paths:
       - "pdf2vcam.sh"
+      - "tests/**"
       - ".github/workflows/shellcheck.yml"
   workflow_dispatch:
 
@@ -19,14 +21,31 @@ permissions:
 
 jobs:
   shellcheck:
-    name: Lint pdf2vcam.sh
+    name: Lint shell scripts
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Check bash syntax
-        run: bash -n pdf2vcam.sh
+        run: |
+          bash -n pdf2vcam.sh
+          bash -n tests/test_pdf2vcam.sh
 
       - name: Run ShellCheck
-        run: shellcheck -x --severity=warning pdf2vcam.sh
+        run: shellcheck -x --severity=warning pdf2vcam.sh tests/test_pdf2vcam.sh
+
+  integration-tests:
+    name: Bash integration tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install poppler-utils
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq poppler-utils
+
+      - name: Run integration test suite
+        run: bash tests/test_pdf2vcam.sh
