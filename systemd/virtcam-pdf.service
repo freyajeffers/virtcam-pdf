@@ -1,0 +1,31 @@
+[Unit]
+Description=Stream a PDF or image to a V4L2 virtual camera (virtcam-pdf)
+After=default.target
+
+[Service]
+Type=simple
+Environment=VIRTCAM_DEVICE_START=10
+Environment=VIRTCAM_RESOLUTION=1280x720
+Environment=VIRTCAM_FPS=30
+Environment=VIRTCAM_MODE=first
+Environment=VIRTCAM_DPI=150
+Environment=VIRTCAM_BG=white
+Environment=VIRTCAM_PIX_FMT=yuv420p
+Environment=VIRTCAM_LABEL=pdf2vcam
+EnvironmentFile=-%h/.config/virtcam-pdf.env
+ExecStart=%h/.local/bin/pdf2vcam.sh \
+  --device-start ${VIRTCAM_DEVICE_START} \
+  --resolution ${VIRTCAM_RESOLUTION} \
+  --fps ${VIRTCAM_FPS} \
+  --mode ${VIRTCAM_MODE} \
+  --dpi ${VIRTCAM_DPI} \
+  --bg ${VIRTCAM_BG} \
+  --pix-fmt ${VIRTCAM_PIX_FMT} \
+  --label ${VIRTCAM_LABEL} \
+  ${VIRTCAM_INPUT}
+KillSignal=SIGTERM
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
