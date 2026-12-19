@@ -8,6 +8,7 @@
 #     -r, --resolution WxH     Output resolution (default: 1280x720)
 #     -f, --fps N              Output frame rate (default: 30)
 #     -m, --mode MODE          "first" (first page/image only) or "perpage" (one device per page/image)
+#     -p, --pages SPEC         PDF page selection, e.g. "2" or "1-3,5" (default: all)
 #     --rotate DEG             Rotate clockwise: 0, 90, 180, or 270 (default: 0)
 #     --hflip                  Horizontally mirror the output video
 #     --dpi N                  PDF rasterization DPI (default: 150)
@@ -27,6 +28,7 @@ DEVICE_START=10
 RESOLUTION="1280x720"
 FPS=30
 MODE="first"
+PAGE_SPEC=""
 ROTATE=0
 HFLIP=0
 DPI=150
@@ -39,7 +41,7 @@ TMPDIR=""
 FFMPEG_PIDS=()
 
 print_help() {
-  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 cleanup() {
@@ -68,6 +70,7 @@ while [[ $# -gt 0 ]]; do
     -r|--resolution)   RESOLUTION="${2:?Missing value for $1}"; shift 2 ;;
     -f|--fps)          FPS="${2:?Missing value for $1}"; shift 2 ;;
     -m|--mode)         MODE="${2:?Missing value for $1}"; shift 2 ;;
+    -p|--pages)        PAGE_SPEC="${2:?Missing value for $1}"; shift 2 ;;
     --rotate)          ROTATE="${2:?Missing value for $1}"; shift 2 ;;
     --hflip)           HFLIP=1; shift ;;
     --dpi)             DPI="${2:?Missing value for $1}"; shift 2 ;;
@@ -115,6 +118,30 @@ fi
 if [[ "$ROTATE" != "0" && "$ROTATE" != "90" && "$ROTATE" != "180" && "$ROTATE" != "270" ]]; then
   echo "Error: Invalid --rotate '$ROTATE' (expected 0, 90, 180, or 270)" >&2
   exit 1
+fi
+
+# Validate and parse --pages spec (e.g. "2" or "1-3,5,8-10")
+PAGE_RANGES=()
+if [[ -n "$PAGE_SPEC" ]]; then
+  if [[ ! "$PAGE_SPEC" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]]; then
+    echo "Error: Invalid --pages spec '$PAGE_SPEC' (expected e.g. '2' or '1-3,5')" >&2
+    exit 1
+  fi
+  IFS=',' read -r -a raw_ranges <<< "$PAGE_SPEC"
+  for token in "${raw_ranges[@]}"; do
+    if [[ "$token" == *-* ]]; then
+      r_start="${token%-*}"
+      r_end="${token#*-}"
+    else
+      r_start="$token"
+      r_end="$token"
+    fi
+    if (( r_start < 1 || r_end < r_start )); then
+      echo "Error: Invalid page range '$token' in --pages '$PAGE_SPEC'" >&2
+      exit 1
+    fi
+    PAGE_RANGES+=("${r_start}:${r_end}")
+  done
 fi
 
 # Validate every input file and detect whether pdftoppm is required
@@ -248,13 +275,31 @@ for idx in "${!INPUT_FILES[@]}"; do
   else
     out_dir="${TMPDIR}/input_${idx}"
     mkdir -p "$out_dir"
-    pdftoppm -png -r "$DPI" "$input_file" "${out_dir}/page"
-    mapfile -t rendered < <(find "$out_dir" -maxdepth 1 -type f -name 'page-*.png' | sort -V)
-    if (( ${#rendered[@]} == 0 )); then
-      echo "Error: pdftoppm produced no pages from '$input_file'" >&2
-      exit 1
+    if (( ${#PAGE_RANGES[@]} == 0 )); then
+      pdftoppm -png -r "$DPI" "$input_file" "${out_dir}/page"
+      mapfile -t rendered < <(find "$out_dir" -maxdepth 1 -type f -name 'page-*.png' | sort -V)
+      if (( ${#rendered[@]} == 0 )); then
+        echo "Error: pdftoppm produced no pages from '$input_file'" >&2
+        exit 1
+      fi
+      PAGES+=("${rendered[@]}")
+    else
+      range_idx=0
+      for range_pair in "${PAGE_RANGES[@]}"; do
+        r_start="${range_pair%:*}"
+        r_end="${range_pair#*:}"
+        range_dir="${out_dir}/range_${range_idx}"
+        mkdir -p "$range_dir"
+        pdftoppm -png -r "$DPI" -f "$r_start" -l "$r_end" "$input_file" "${range_dir}/page"
+        mapfile -t rendered < <(find "$range_dir" -maxdepth 1 -type f -name 'page-*.png' | sort -V)
+        if (( ${#rendered[@]} == 0 )); then
+          echo "Error: Page range ${r_start}-${r_end} produced no pages from '$input_file'" >&2
+          exit 1
+        fi
+        PAGES+=("${rendered[@]}")
+        range_idx=$((range_idx + 1))
+      done
     fi
-    PAGES+=("${rendered[@]}")
   fi
 done
 
