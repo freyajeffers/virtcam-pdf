@@ -1,5 +1,7 @@
 # virtcam-pdf
 
+[![ShellCheck & Integration Tests](https://github.com/freyajeffers/virtcam-pdf/actions/workflows/shellcheck.yml/badge.svg)](https://github.com/freyajeffers/virtcam-pdf/actions/workflows/shellcheck.yml)
+
 Stream one or more local PDF or image (`.png`, `.jpg`, `.jpeg`) files to Linux V4L2 virtual camera device(s) (`/dev/videoX`) using `v4l2loopback` and `ffmpeg`.
 
 ## Requirements
@@ -96,6 +98,10 @@ Create `~/.config/virtcam-pdf.env` with your target input file(s) and any overri
 ```ini
 VIRTCAM_INPUT=/home/YOUR_USER/Documents/sample.pdf
 VIRTCAM_MODE=slideshow
+VIRTCAM_SLIDE_SECONDS=5
+VIRTCAM_PAGES=1-3
+VIRTCAM_ROTATE=0
+VIRTCAM_HFLIP=0
 VIRTCAM_RESOLUTION=1920x1080
 VIRTCAM_BG=white
 ```
@@ -109,9 +115,19 @@ systemctl --user status virtcam-pdf.service
 journalctl --user -u virtcam-pdf.service -f
 ```
 
-## Continuous Integration
+## Testing & Continuous Integration
 
-`.github/workflows/shellcheck.yml` runs `bash -n pdf2vcam.sh` and `shellcheck -x --severity=warning pdf2vcam.sh` automatically on pushes and pull requests touching `pdf2vcam.sh` or the workflow file (and supports manual triggers via `workflow_dispatch`).
+`.github/workflows/shellcheck.yml` runs syntax checks, ShellCheck, and the Bash integration test suite on pushes and pull requests touching `pdf2vcam.sh`, `tests/**`, or the workflow file (and supports manual runs via `workflow_dispatch`).
+
+### Running Tests Locally
+
+No root privileges or `v4l2loopback` kernel module are required—the integration suite stubs `lsmod`/`ffmpeg` and uses `VIRTCAM_DEV_PREFIX` against temporary device files while exercising real `pdftoppm` rendering:
+
+```bash
+bash -n pdf2vcam.sh tests/test_pdf2vcam.sh
+shellcheck -x --severity=warning pdf2vcam.sh tests/test_pdf2vcam.sh
+bash tests/test_pdf2vcam.sh
+```
 
 ## Troubleshooting
 
